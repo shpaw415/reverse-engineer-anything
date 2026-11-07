@@ -11,8 +11,10 @@ thread would waste enormous context. This plugin registers a **gate** instead:
 
 - exactly **five tiny meta-tools** (`rea_status`, `rea_catalog`, `rea_cli`, `rea_mcp_call` — the last one reaches all 207 backend REA MCP tools by name — and `rea_ghidra`) — a few
   hundred tokens of context, in every thread;
-- the full REA power stays reachable through `rea_cli` (REA's CLI runs the same
-  workflows as its MCP tools) and `rea_catalog` (discover the backend tools);
+- the full backend catalog stays reachable through `rea_mcp_call`; `rea_catalog`
+  supplies the exact MCP route for every hit. Names are **not CLI verbs**: use
+  `rea_mcp_call {"tool":"binary_session","arguments":{}}`, not `rea binary-session`.
+  Use `rea_cli` only for separately documented CLI commands;
 - **Ghidra headless passthrough**: REA 6.7.0 has no `ghidra` CLI subcommand, so
   `rea_ghidra` (MCP) and the `ob-plugin-reverse-engineer-anything-ghidra` shell CLI
   re-read an **existing** Ghidra project without re-analysis
@@ -49,9 +51,20 @@ Setup is idempotent: it installs `procps` (REA Linux prerequisite), the pinned
 `rea-agents` npm package (needs Node.js 22.19+/24.11+/26+ with npm), the official
 REA skill + references (readable on demand from `/usr/local/bin/ob-plugin-reverse-engineer-anything-rea-*.md`),
 Ghidra 12.1.4 (`/opt/ghidra/current`) and a Temurin JDK 21 (`/opt/java/current`) —
-native decompilation works out of the box. After a fresh install, threads see the `rea_*` tools once the
-desktop restarts; until then, `ob-plugin-reverse-engineer-anything-mcp gate` speaks
-MCP JSON-RPC through the same lock.
+native decompilation is available when setup and readiness checks succeed. Install
+hot-connects the server; use a new Reverse Engineer thread to pick up updated tool
+descriptions and persona instructions. Never restart the daemon to activate it.
+
+### Loading the skill
+
+Plugin skills live in OpenViking and may not appear in the native skill-tool registry.
+Read `viking://~/skills/reverse-engineer-anything/SKILL.md` with `openviking_read`.
+The primary skill also has an adapted filesystem fallback at
+`/usr/local/bin/ob-plugin-reverse-engineer-anything-rea-skill.md`.
+Auxiliary skills use the same OpenViking root and their manifest names.
+Do not repeat a failing native skill-loader call. Upstream `doctor` checks its
+standalone setup identity, not this plugin's OpenViking skill: that warning alone
+does not mean the plugin skill is missing and does not warrant upstream setup.
 
 ## Raw REA MCP server (manual opt-in)
 
@@ -70,7 +83,7 @@ REA is for lawful research, education, interoperability, software preservation, 
 analysis of software you own or are authorized to examine. This plugin's skill and
 persona instruct the agent to refuse unauthorized targets. REA itself is © its
 authors, MIT-licensed; Hopper, Ghidra, IDA and JEB remain subject to their own
-licenses — this plugin installs none of them.
+licenses — setup installs Ghidra and companion tools, not proprietary engines.
 
 ## License
 

@@ -6,6 +6,20 @@ metadata:
   tool_count: 207
 ---
 
+> **Open-bot plugin routing.** This instruction file is also the filesystem fallback
+> when the native skill loader cannot find the OpenViking-installed skill. Prefer
+> reading `viking://~/skills/reverse-engineer-anything/SKILL.md` with openviking_read.
+> Use only the gated REA meta-tools in a Reverse Engineer thread. Open and close
+> with `ob-plugin-reverse-engineer-anything-mcp open|close`. Discover MCP names with
+> `rea_catalog`, invoke with `rea_mcp_call {tool, arguments}`; do not convert names
+> to CLI verbs. `binary_session` uses `{}` via direct MCP, not `rea binary-session`.
+> Use `rea_cli` for separately documented CLI commands. The upstream doctor's
+> standalone skill identity check does not inspect this OpenViking installation;
+> do not run upstream setup merely to clear that warning. Reference files below
+> are shipped as `/usr/local/bin/ob-plugin-reverse-engineer-anything-rea-ref-*.md`.
+> For existing Ghidra projects use gated `rea_ghidra` (`-process -noanalysis`), not
+> a bare analyzeHeadless invocation. The gate replaces upstream MCP registration.
+
 # REA
 
 Use REA when a claim depends on a shipped binary or package, decompilation,

@@ -123,7 +123,7 @@ const META_TOOLS = [
     description:
       "Search REA's backend tool catalog (200+ analysis tools: native, JavaScript/Electron, .NET, Android, web, " +
       "firmware, pcap, evidence, reconstruction). Returns matching tool names with one-line summaries so you can " +
-      "pick the right `rea` CLI command. Does not require an open session.",
+      "call each match through rea_mcp_call. Catalog names are MCP tool names, not CLI verbs. Does not require an open session.",
     inputSchema: {
       type: "object",
       properties: { query: { type: "string", description: "Optional case-insensitive substring, e.g. 'android', 'decompile', 'pcap'." } },
@@ -133,7 +133,7 @@ const META_TOOLS = [
   {
     name: "rea_cli",
     description:
-      "Run a REA CLI command (the same workflows as REA's MCP tools) and return its result. " +
+      "Run a documented REA CLI command and return its result. Do not derive CLI verbs from MCP tool names. " +
       "Examples: args ['doctor','--json'], ['analyze-javascript-application','/abs/path','--json'], " +
       "['doctor','--provider','ghidra','--json']. Output beyond 256 KB is saved to a file whose path is returned — " +
       "read that file instead of re-running. Requires an open session (Reverse Engineer persona).",
@@ -588,7 +588,7 @@ async function handleStatus(): Promise<object> {
         rea_version_pin: String(settings().rea_version ?? PIN_FALLBACK),
         timeout_minutes_default: timeoutMinutes(),
         hint: ver
-          ? "Use rea_catalog to discover commands, rea_cli to run them (session required), rea_mcp_call for backend tools. Native engine verdict above is authoritative. NEVER run `rea doctor` in a bare shell (env not injected) and NEVER judge native readiness from audit-wide doctor healthy:false — optional engines (hopper/ida/jadx/kuna) are expected missing. Scoped check only: rea_cli ['doctor','--provider','ghidra','--json']. Ghidra headless re-reads of an existing project (-process -noanalysis -postScript) go through rea_ghidra (the REA CLI has no ghidra subcommand); rea_ghidra mode 'readiness' is the ghidra-only verdict scripts can rely on."
+          ? "Use rea_catalog to discover MCP tool names and rea_mcp_call to invoke them (session required). Catalog names are not CLI verbs: binary_session uses rea_mcp_call {tool:'binary_session',arguments:{}}; do not try binary-session. Use rea_cli only for documented CLI commands. Plugin skills live in OpenViking, not the standalone REA setup registry: read viking://~/skills/reverse-engineer-anything/SKILL.md or /usr/local/bin/ob-plugin-reverse-engineer-anything-rea-skill.md. Doctor's missing standalone skill identity is not proof that this plugin skill is absent; do not run upstream setup to repair that warning. Native engine verdict above is authoritative. NEVER run `rea doctor` in a bare shell (env not injected) and NEVER judge native readiness from audit-wide doctor healthy:false — optional engines (hopper/ida/jadx/kuna) are expected missing. Scoped check only: rea_cli ['doctor','--provider','ghidra','--json']. Ghidra headless re-reads of an existing project (-process -noanalysis -postScript) go through rea_ghidra (the REA CLI has no ghidra subcommand); rea_ghidra mode 'readiness' is the ghidra-only verdict scripts can rely on."
           : "Reinstall the plugin so its setup installs rea-agents, then re-check.",
       }, null, 2),
     }],
@@ -603,12 +603,12 @@ async function handleCatalog(params: any): Promise<object> {
   }
   const hits = q ? entries.filter((e) => e.name.toLowerCase().includes(q) || e.description.toLowerCase().includes(q)) : entries;
   const shown = hits.slice(0, 50);
-  const lines = shown.map((e) => `- ${e.name}: ${e.description.split("\n")[0]}`);
+  const lines = shown.map((e) => `- ${e.name}: ${e.description.split("\n")[0]}\n  Direct MCP: rea_mcp_call ${JSON.stringify({ tool: e.name, arguments: {} })} (supply the tool's required arguments). CLI mapping: not advertised.`);
   return {
     content: [{
       type: "text",
       text: `${hits.length} match(es)${hits.length > 50 ? " (first 50 shown)" : ""} of ${entries.length} tools:\n${lines.join("\n")}` +
-        `\nRun a command with rea_cli args ["<command>", ...] — most REA commands map 1:1 from these tool names.`,
+        `\nThese are MCP tool names, not CLI verbs. Use the Direct MCP route above; {} is a placeholder, not a schema. Do not infer underscore-to-hyphen CLI mappings. In REA 6.7.0 binary_session is direct-MCP-only (no binary-session CLI verb); {} is valid for that tool. Use rea_cli only with a separately documented CLI command.`,
     }],
   };
 }

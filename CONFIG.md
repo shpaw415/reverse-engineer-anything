@@ -8,9 +8,13 @@ secrets**: REA analyzes locally and needs no API keys. Configuration is settings
 
 1. The **REA CLI** (`rea`, npm package `rea-agents`, version pinned by the `rea_version`
    setting) plus the `procps` Linux prerequisite — done by the plugin setup, idempotent.
-2. A gated MCP server named **`rea`** with three meta-tools: `rea_status`, `rea_catalog`,
-   `rea_cli`.
-3. The **Reverse Engineer** persona and the `reverse-engineer-anything` skill.
+2. A gated MCP server named **`rea`** with five meta-tools: `rea_status`, `rea_catalog`,
+   `rea_cli`, `rea_mcp_call`, `rea_ghidra`.
+3. The **Reverse Engineer** persona and five REA skills installed in OpenViking.
+   Read `viking://~/skills/reverse-engineer-anything/SKILL.md` with openviking_read;
+   the primary skill also ships at `/usr/local/bin/ob-plugin-reverse-engineer-anything-rea-skill.md`.
+   The native skill loader may not resolve these skills. Upstream doctor's standalone
+   skill identity warning does not inspect OpenViking and must not trigger upstream setup.
 
 ## Settings (Plugins tab → reverse-engineer-anything → Settings)
 
@@ -37,7 +41,8 @@ Setup installs Ghidra 12.1.4 (`/opt/ghidra/current`) and a Temurin JDK 21
 the box. The gate injects `GHIDRA_INSTALL_DIR`/`JAVA_HOME` automatically. If a
 user already has a Ghidra they prefer, set **`ghidra_install_dir`** to its path —
 the gate will use it instead. Hopper, IDA and JADX remain optional
-caller-supplied providers; none are installed by this plugin.
+providers; setup includes the JADX CLI, but its MCP bridge remains caller-supplied.
+Hopper and IDA are not installed by this plugin.
 
 ## Verification order
 
@@ -46,10 +51,12 @@ caller-supplied providers; none are installed by this plugin.
 2. `ob-plugin settings reverse-engineer-anything` → settings match what you agreed.
 3. Open a thread with the **Reverse Engineer** persona and ask for a smoke test, e.g.
    "analyze this JavaScript app directory": the agent should run `status` → `open` →
-   `rea_cli` → `close` and deliver evidence.
-4. Threads that do not yet show `rea_*` tools (fresh install, daemon not restarted)
-   use the fallback `ob-plugin-reverse-engineer-anything-mcp gate` — that is normal
-   until the next desktop restart.
+   `rea_catalog` → `rea_mcp_call` → `close` and deliver evidence. Catalog hits are
+   MCP names, not CLI commands. `binary_session` is direct-MCP-only in REA 6.7.0:
+   use `rea_mcp_call {"tool":"binary_session","arguments":{}}`, never `binary-session`.
+4. Install hot-connects MCP. Start a new Reverse Engineer thread for updated tool
+   descriptions and persona instructions; do not restart the daemon. The shell
+   `ob-plugin-reverse-engineer-anything-mcp gate` remains a JSON-RPC fallback.
 
 ## If something fails
 
