@@ -67,3 +67,17 @@ Hopper and IDA are not installed by this plugin.
   install procps manually, then re-run status.
 - Native analysis refuses with a provider error → no Ghidra/Hopper/IDA installed.
   Static analyses still work; say which path you took.
+- Existing `ghidra.lock` → do not auto-delete, even if old or its launcher is
+  absent. `ob-plugin-reverse-engineer-anything-ghidra lock-status` is read-only;
+  launcher death does not establish descendant death. Gate `close` changes the
+  session, not native-process or project-lock state. Exact-owner recovery is not
+  yet implemented; preserve residuals pending separately authorized investigation.
+- Strict resource/project-write contracts → defer native launch. The timeout is
+  not a process-tree AS/RSS/TID sandbox. Ghidra `-readOnly` may create database
+  scratch beside project data despite `java.io.tmpdir`; there is no complete
+  scratch planner/accounting or abort-residual cleanup yet. Do not raise budgets,
+  mutate the original project or silently retry. See README safety boundaries.
+- `ARTIFACT UNAVAILABLE` / `PARTIAL capture` → preserve the inline result and its
+  limitation; never reconstruct a missing FULL result or rerun the producer
+  automatically. Verified gate captures rotate (20 per prefix); archive required
+  evidence in the workspace within the job's existing authorization and budget.

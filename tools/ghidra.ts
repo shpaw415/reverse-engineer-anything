@@ -17,7 +17,8 @@
 // The same lock file gates the rea_ghidra MCP tool: one native analysis at a time
 // across both entry points. No secrets involved. Companion-optional by design:
 // nothing here requires the rea CLI to exist.
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
 
 const PLUGIN_ID = "reverse-engineer-anything";
 const HOME = process.env.HOME || "/home/agent";
@@ -63,33 +64,70 @@ function readiness() {
       "Set the plugin setting ghidra_install_dir to a Ghidra install containing support/analyzeHeadless, and provide a JDK 21+ (JAVA_HOME or java on PATH). The plugin setup normally lays both down at /opt/ghidra and /opt/java.",
   };
 }
-function pidAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code !== "ESRCH"; }
-}
+let ownedLock: { token: string; ino: number; dev: number } | null = null;
 function acquireLock(): { ok: boolean; holder: string } {
   mkdirSync(STATE_DIR, { recursive: true });
-  try {
-    const { pid, at } = JSON.parse(readFileSync(LOCK_FILE, "utf8"));
-    const stale = typeof pid !== "number" || !pidAlive(pid) || Date.now() - (at ?? 0) > 65 * 60_000;
-    if (!stale) return { ok: false, holder: `pid ${pid} since ${new Date(at ?? 0).toISOString()}` };
-    try { unlinkSync(LOCK_FILE); } catch { /* raced */ }
-  } catch { /* no lock held */ }
+  // Existing, dead, old and malformed locks all fail closed; a dead parent can
+  // still have live descendants. No automatic lock recovery is authorized here.
   try {
     const fd = openSync(LOCK_FILE, "wx");
-    writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
-    closeSync(fd);
+    try {
+      const token = randomUUID();
+      writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now(), token }));
+      const { ino, dev } = fstatSync(fd);
+      ownedLock = { token, ino, dev };
+    } finally { closeSync(fd); }
     return { ok: true, holder: "" };
   } catch {
-    return { ok: false, holder: "another ghidra run just started" };
+    return { ok: false, holder: "ghidra.lock exists or cannot be created; no automatic stale-lock removal. Inspect the owner and descendants before separately authorized recovery" };
   }
 }
-function releaseLock() { try { unlinkSync(LOCK_FILE); } catch { /* gone */ } }
+function releaseLock() {
+  const owned = ownedLock;
+  ownedLock = null;
+  if (!owned) return;
+  try {
+    const s = statSync(LOCK_FILE);
+    const current = JSON.parse(readFileSync(LOCK_FILE, "utf8"));
+    if (s.ino === owned.ino && s.dev === owned.dev && current.token === owned.token) unlinkSync(LOCK_FILE);
+  } catch { /* preserve unknown/foreign locks */ }
+}
+
+// Diagnostic only: never modifies a lock, signals a process, or infers recovery
+// permission. The launcher's death does not prove the descendant tree is dead.
+function lockStatus() {
+  try {
+    const raw = readFileSync(LOCK_FILE, "utf8");
+    const s = statSync(LOCK_FILE);
+    let owner: any = null;
+    try { owner = JSON.parse(raw); } catch { /* malformed is still held */ }
+    let observed: any = null;
+    if (Number.isSafeInteger(owner?.pid) && owner.pid > 0) {
+      try {
+        const stat = readFileSync(`/proc/${owner.pid}/stat`, "utf8");
+        const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+        observed = { pid: owner.pid, state: fields[0], start_ticks: fields[19] };
+      } catch { /* absent or inaccessible, not authority to recover */ }
+    }
+    return { exists: true, path: LOCK_FILE, sha256: createHash("sha256").update(raw).digest("hex"),
+      inode: s.ino, device: s.dev, owner, observed_launcher: observed,
+      recovery: "not automatic; launcher absence does not prove descendants are dead; no lock or project files were changed" };
+  } catch (e: any) {
+    return e?.code === "ENOENT" ? { exists: false, path: LOCK_FILE } : { exists: null, path: LOCK_FILE, error: String(e) };
+  }
+}
 
 const USAGE =
   "usage: ob-plugin-reverse-engineer-anything-ghidra readiness\n" +
+  "       ob-plugin-reverse-engineer-anything-ghidra lock-status\n" +
   "       ob-plugin-reverse-engineer-anything-ghidra run [--timeout MIN] -- <analyzeHeadless args...>";
 
 const [, , cmd] = process.argv;
+
+if (cmd === "lock-status") {
+  console.log(JSON.stringify(lockStatus(), null, 2));
+  process.exit(0);
+}
 
 if (cmd === "readiness") {
   const r = readiness();
@@ -131,10 +169,17 @@ if (cmd === "run") {
   let timedOut = false;
   let child: ReturnType<typeof Bun.spawn> | null = null;
   const timer = setTimeout(() => { timedOut = true; try { child?.kill(); } catch { /* gone */ } }, timeoutMin * 60_000);
-  child = Bun.spawn([r.analyzeHeadless, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit", env });
+  try {
+    child = Bun.spawn([r.analyzeHeadless, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit", env });
+  } catch (e) {
+    clearTimeout(timer);
+    console.error(`Ghidra spawn failed: ${e}. Lock retained for investigation; no automatic recovery.`);
+    process.exit(1);
+  }
   const code = await child.exited;
   clearTimeout(timer);
-  releaseLock();
+  if (code === 0 && !timedOut) releaseLock();
+  else console.error("Ghidra lock retained after abnormal run; inspect with lock-status. No automatic recovery.");
   process.exit(timedOut ? 124 : (code ?? 1));
 }
 

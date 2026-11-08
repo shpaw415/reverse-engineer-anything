@@ -66,6 +66,55 @@ Do not repeat a failing native skill-loader call. Upstream `doctor` checks its
 standalone setup identity, not this plugin's OpenViking skill: that warning alone
 does not mean the plugin skill is missing and does not warrant upstream setup.
 
+## Ghidra safety boundaries and retained output
+
+`-noanalysis` disables analysis, not writes. Even `-readOnly` can create database
+scratch (for example `tmp*.ps`) beside program/project data and create project
+locks. `java.io.tmpdir` does not redirect all database scratch. A job that forbids
+project-directory writes must **not** open the original project using this route.
+Use a separately authorized, budgeted disposable project copy or defer the run;
+this plugin does not yet plan, redirect or account for these mutable paths (#5).
+
+The existing timeout is not an aggregate resource sandbox. Neither route currently
+guarantees a hard process-tree AS/RSS/all-TID limit, all-descendant termination,
+exact descendant identities or an abort-residual inventory (#2/#5). Do not treat
+a dead launcher PID or gate `close` as proof that all JVM descendants stopped.
+For jobs requiring those guarantees, do not launch until they are implemented;
+do not raise the job's budget, delete locks or silently retry to work around them.
+
+Since 1.1.2, existing `ghidra.lock` files are never auto-evicted, including old,
+dead-owner, legacy and malformed locks. A normally successful run releases only
+its matching token/inode lock; failed/aborted runs retain it. Inspect without
+changing anything with:
+
+```sh
+ob-plugin-reverse-engineer-anything-ghidra lock-status
+```
+
+Status includes the stored owner and file fingerprint, plus the currently observed
+launcher state/start ticks when accessible. These observed ticks are **not** a
+recorded launch identity for legacy locks, and PID reuse remains ambiguous. No
+automatic or exact-owner recovery command is shipped yet (#2); investigate all
+descendants and obtain separate authorization before any recovery. Never delete
+project locks or scratch as a side effect of plugin-lock recovery.
+
+Gate artifacts have unique names, are verified before being advertised, and keep
+the current file plus the 19 newest previous files per prefix (`cli`, `ghidra`,
+`mcp`), ordered by modification time. They are rotating local captures, not a
+durable evidence archive: copy required evidence into the authorized workspace.
+Write failures explicitly say `ARTIFACT UNAVAILABLE` instead of inventing a path.
+An output-collection limit or incomplete stream drain is labeled `PARTIAL`, never
+`FULL`; successful capture does not establish successful analysis or coverage.
+
+Maintenance regression commands (synthetic HOME/backend/project; no real JVM):
+
+```sh
+bun maintenance/sync-manifest.ts
+bun maintenance/sync-manifest.ts --check
+bun test gate
+ob-plugin validate .
+```
+
 ## Raw REA MCP server (manual opt-in)
 
 REA ships exactly one MCP server (`rea mcp`). The plugin registers it behind the

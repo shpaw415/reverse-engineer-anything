@@ -24,7 +24,8 @@
  * Degradation: if `rea` is missing, every call gets a clean error (never a crash).
  */
 import { createInterface } from "node:readline";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 
 const PLUGIN_ID = "reverse-engineer-anything";
 const HOME = process.env.HOME || "/home/agent";
@@ -282,27 +283,34 @@ function ghidraRunEnv(): Record<string, string> {
   return env;
 }
 const GHIDRA_LOCK = `${STATE_DIR}/ghidra.lock`;
-function pidAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code !== "ESRCH"; }
-}
+let ownedGhidraLock: { token: string; ino: number; dev: number } | null = null;
 function acquireGhidraLock(): { ok: boolean; holder: string } {
   mkdirSync(STATE_DIR, { recursive: true });
-  try {
-    const { pid, at } = JSON.parse(readFileSync(GHIDRA_LOCK, "utf8"));
-    const stale = typeof pid !== "number" || !pidAlive(pid) || Date.now() - (at ?? 0) > 65 * 60_000;
-    if (!stale) return { ok: false, holder: `pid ${pid} since ${new Date(at ?? 0).toISOString()}` };
-    try { unlinkSync(GHIDRA_LOCK); } catch { /* raced */ }
-  } catch { /* no lock held */ }
+  // Never infer authority to delete from age, PID liveness or malformed metadata.
+  // A dead launcher can still have live JVM descendants. Recovery is separate.
   try {
     const fd = openSync(GHIDRA_LOCK, "wx");
-    writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
-    closeSync(fd);
+    try {
+      const token = randomUUID();
+      writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now(), token }));
+      const { ino, dev } = fstatSync(fd);
+      ownedGhidraLock = { token, ino, dev };
+    } finally { closeSync(fd); }
     return { ok: true, holder: "" };
   } catch {
-    return { ok: false, holder: "another ghidra run just started" };
+    return { ok: false, holder: "ghidra.lock exists or cannot be created; no automatic stale-lock removal. Inspect the owner and descendants before separately authorized recovery" };
   }
 }
-function releaseGhidraLock() { try { unlinkSync(GHIDRA_LOCK); } catch { /* gone */ } }
+function releaseGhidraLock() {
+  const owned = ownedGhidraLock;
+  ownedGhidraLock = null;
+  if (!owned) return;
+  try {
+    const s = statSync(GHIDRA_LOCK);
+    const current = JSON.parse(readFileSync(GHIDRA_LOCK, "utf8"));
+    if (s.ino === owned.ino && s.dev === owned.dev && current.token === owned.token) unlinkSync(GHIDRA_LOCK);
+  } catch { /* preserve unknown/foreign locks */ }
+}
 
 function reaVersion(): string | null {
   if (reaVersionCache !== undefined) return reaVersionCache;
@@ -389,13 +397,30 @@ async function catalog(): Promise<CatalogEntry[]> {
 // ---------------------------------------------------------------------------
 // Bounded runner (rea_cli AND rea_ghidra): bounded inline output, full copy to file.
 // ---------------------------------------------------------------------------
-interface CliOutcome { exit_code: number | null; timed_out: boolean; duration_ms: number; output_path: string; truncated: boolean; stdout: string; stderr: string }
+interface CliOutcome { exit_code: number | null; timed_out: boolean; duration_ms: number; output_path: string | null; artifact_error: string | null; capture_complete: boolean; truncated: boolean; stdout: string; stderr: string }
+
+function retainArtifact(prefix: string, raw: string): { output_path: string | null; artifact_error: string | null } {
+  const path = `${STATE_DIR}/${prefix}-${Date.now()}-${randomUUID()}.json`;
+  try {
+    writeFileSync(path, raw, { flag: "wx", mode: 0o600 });
+    if (readFileSync(path, "utf8") !== raw) throw new Error("capture verification failed");
+    pruneOldCliOutputs(`${prefix}-*.json`, path);
+    return { output_path: path, artifact_error: null };
+  } catch (e) {
+    return { output_path: null, artifact_error: String(e) };
+  }
+}
+
+function artifactNotice(o: Pick<CliOutcome, "output_path" | "artifact_error" | "capture_complete" | "truncated">): string {
+  const label = o.capture_complete ? "full copy" : "PARTIAL capture (collection limit or incomplete stream; not FULL)";
+  return (o.truncated ? "OUTPUT TRUNCATED — " : "") +
+    (o.output_path ? `${label} at ${o.output_path}\n` : `ARTIFACT UNAVAILABLE: ${o.artifact_error}; inline output only, do not rerun the producer automatically\n`);
+}
 
 async function runCapture(bin: string, args: string[], env: Record<string, string>, explicitTimeout: unknown, prefix: string): Promise<CliOutcome> {
   const cap = timeoutMinutes(explicitTimeout);
   const t0 = Date.now();
   mkdirSync(STATE_DIR, { recursive: true });
-  const outPath = `${STATE_DIR}/${prefix}-${Date.now()}.json`;
   const proc = Bun.spawn([bin, ...args], {
     stdin: "ignore",
     stdout: "pipe",
@@ -405,34 +430,46 @@ async function runCapture(bin: string, args: string[], env: Record<string, strin
   let out = "";
   let err = "";
   let over = false;
-  const readCap = (stream: ReadableStream<Uint8Array> | null, sink: (s: string) => void) => {
+  const streamReaders: ReadableStreamDefaultReader<Uint8Array>[] = [];
+  const readCap = async (stream: ReadableStream<Uint8Array> | null, sink: (s: string) => void) => {
     if (!stream) return;
     const dec = new TextDecoder();
     let total = 0;
     const reader = stream.getReader();
-    (async () => {
+    streamReaders.push(reader);
+    try {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         total += value?.byteLength ?? 0;
-        if (total > RAM_CAP) { over = true; try { proc.kill(); } catch { /* gone */ } break; }
+        if (total > RAM_CAP) { over = true; try { proc.kill(); } catch { /* gone */ } continue; }
         const chunk = dec.decode(value, { stream: true });
         sink(chunk);
       }
-    })().catch(() => { /* stream ended */ });
+      sink(dec.decode());
+    } catch { over = true; }
   };
-  readCap(proc.stdout as ReadableStream<Uint8Array>, (s) => { out += s; });
-  readCap(proc.stderr as ReadableStream<Uint8Array>, (s) => { err += s; });
-  const timer = setTimeout(() => { try { proc.kill(); } catch { /* gone */ } }, cap * 60_000);
+  const readers = [readCap(proc.stdout as ReadableStream<Uint8Array>, (s) => { out += s; }),
+    readCap(proc.stderr as ReadableStream<Uint8Array>, (s) => { err += s; })];
+  let timed_out = false;
+  const timer = setTimeout(() => { timed_out = true; try { proc.kill(); } catch { /* gone */ } }, cap * 60_000);
   const exit_code = await proc.exited;
+  // A surviving descendant can retain pipe FDs after the direct child exits.
+  // Do not hang forever or call such a capture FULL.
+  const drainTimer = setTimeout(() => {
+    over = true;
+    for (const reader of streamReaders) reader.cancel().catch(() => {});
+  }, 2000);
+  await Promise.all(readers);
+  clearTimeout(drainTimer);
   clearTimeout(timer);
   const duration_ms = Date.now() - t0;
-  const timed_out = exit_code === null || exit_code === 143; // SIGTERM
   const stdout = out.length > STDOUT_CAP ? out.slice(0, STDOUT_CAP) : out;
   const stderr = err.length > STDERR_CAP ? err.slice(0, STDERR_CAP) : err;
   const truncated = out.length > STDOUT_CAP || err.length > STDERR_CAP || over;
-  try { writeFileSync(outPath, JSON.stringify({ args, exit_code, timed_out, duration_ms, stdout: out, stderr: err })); } catch { /* best-effort */ }
-  return { exit_code, timed_out, duration_ms, output_path: outPath, truncated, stdout, stderr };
+  const capture_complete = !over;
+  const artifact = retainArtifact(prefix, JSON.stringify({ args, exit_code, timed_out, duration_ms, capture_complete, stdout: out, stderr: err }));
+  return { exit_code, timed_out, duration_ms, ...artifact, capture_complete, truncated, stdout, stderr };
 }
 
 async function runRea(args: string[], explicitTimeout?: unknown): Promise<CliOutcome> {
@@ -447,12 +484,14 @@ async function runGhidra(args: string[], explicitTimeout?: unknown): Promise<Cli
   return runCapture(headless, args, ghidraRunEnv(), explicitTimeout, "ghidra");
 }
 
-function pruneOldCliOutputs(pattern: string) {
+function pruneOldCliOutputs(pattern: string, activePath: string) {
   try {
-    const files = Array.from(new Bun.Glob(pattern).scanSync({ cwd: STATE_DIR }));
-    if (files.length <= 20) return;
-    for (const f of files.slice(0, files.length - 20)) {
-      try { require("node:fs").unlinkSync(`${STATE_DIR}/${f}`); } catch { /* raced */ }
+    const files = Array.from(new Bun.Glob(pattern).scanSync({ cwd: STATE_DIR }))
+      .map((f) => `${STATE_DIR}/${f}`).filter((p) => p !== activePath)
+      .map((path) => ({ path, mtime: statSync(path).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime || b.path.localeCompare(a.path));
+    for (const f of files.slice(19)) {
+      try { unlinkSync(f.path); } catch { /* raced */ }
     }
   } catch { /* no state dir yet */ }
 }
@@ -552,14 +591,13 @@ async function forwardToMcp(clientId: JsonRpcId, tool: string, args: object): Pr
 function boundResult(tool: string, result: any): { result: any } {
   const raw = JSON.stringify(result);
   if (!raw || raw.length <= STDOUT_CAP) return { result };
-  const path = `${STATE_DIR}/mcp-${Date.now()}.json`;
-  try { writeFileSync(path, raw); } catch { /* best-effort */ }
+  const artifact = retainArtifact("mcp", raw);
   return {
     result: {
-      isError: false,
+      isError: !artifact.output_path,
       content: [{
         type: "text",
-        text: `TOOL RESULT TRUNCATED (${tool}: full ${raw.length}-char payload saved at ${path}).\n--- preview ---\n${raw.slice(0, 4096)}`,
+        text: `TOOL RESULT TRUNCATED (${tool}: ${raw.length} chars).\n${artifactNotice({ ...artifact, capture_complete: true, truncated: true })}--- preview ---\n${raw.slice(0, 4096)}`,
       }],
     },
   };
@@ -700,15 +738,14 @@ rl.on("line", (line) => {
       log(`rea_cli: ${args.join(" ")}`);
       runRea(args, params?.arguments?.timeout_minutes)
         .then((o) => {
-          pruneOldCliOutputs("cli-*.json");
           const text =
             `exit_code=${o.exit_code}${o.timed_out ? " (TIMED OUT — partial output)" : ""} duration_ms=${o.duration_ms}\n` +
-            (o.truncated ? `OUTPUT TRUNCATED — full copy at ${o.output_path}\n` : `full copy at ${o.output_path}\n`) +
+            artifactNotice(o) +
             `\n--- stdout ---\n${o.stdout || "(empty)"}\n` +
             (o.stderr ? `\n--- stderr ---\n${o.stderr}` : "");
           result(id, { content: [{ type: "text", text }] });
         })
-        .catch(() => errResult(id, MISSING_MSG));
+        .catch((e) => errResult(id, `rea_cli failed: ${e}`));
       return;
     }
     if (name === "rea_mcp_call") {
@@ -770,18 +807,17 @@ rl.on("line", (line) => {
         log(`rea_ghidra run: ${args.join(" ")}`);
         runGhidra(args, params?.arguments?.timeout_minutes)
           .then((o) => {
-            releaseGhidraLock();
-            pruneOldCliOutputs("ghidra-*.json");
+            if (o.exit_code === 0 && !o.timed_out && o.capture_complete) releaseGhidraLock();
             const text =
               `exit_code=${o.exit_code}${o.timed_out ? " (TIMED OUT — partial output)" : ""} duration_ms=${o.duration_ms}\n` +
-              (o.truncated ? `OUTPUT TRUNCATED — full copy at ${o.output_path}\n` : `full copy at ${o.output_path}\n`) +
+              (o.exit_code !== 0 || o.timed_out || !o.capture_complete ? "Ghidra lock retained after abnormal/incomplete run; inspect with ob-plugin-reverse-engineer-anything-ghidra lock-status. No automatic recovery.\n" : "") +
+              artifactNotice(o) +
               `\n--- stdout ---\n${o.stdout || "(empty)"}\n` +
               (o.stderr ? `\n--- stderr ---\n${o.stderr}` : "");
             result(id, { content: [{ type: "text", text }] });
           })
           .catch((e) => {
-            releaseGhidraLock();
-            errResult(id, `rea_ghidra failed: ${e}. Call rea_ghidra {mode:'readiness'} to check the install.`);
+            errResult(id, `rea_ghidra failed: ${e}. Lock retained for investigation; no automatic recovery. Call rea_ghidra {mode:'readiness'} to check the install.`);
           });
         return;
       }

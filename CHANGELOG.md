@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.2
+
+- Fix #3: both Ghidra entry points refuse existing locks regardless of age,
+  owner liveness or malformed metadata. Normal release checks an acquisition
+  token and file identity; abnormal exits retain the lock for investigation.
+- Add non-destructive `ghidra lock-status` diagnostics. Automatic stale-lock
+  recovery is removed, not replaced with permission to delete project locks.
+- Fix #4: unique, verified artifact writes; explicit write-failure reporting;
+  deterministic newest-first retention excluding the current artifact. Drain
+  streams before saving and mark collection-limited captures PARTIAL, not FULL.
+  Apply verified retention to oversized backend MCP results too.
+- Document remaining #2/#5 limits: no aggregate resource sandbox, exact descendant
+  tracking, authorized dead-tree recovery or project-scratch accounting yet.
+  Read-only Ghidra program mode is not filesystem-no-writes.
+- Add isolated source/frozen-payload regression tests and a manifest tool-body
+  synchronization/check command. No live native target is needed for these tests.
+
 ## 1.1.1
 
 - Fix #1: the Reverse Engineer persona loads plugin skills from OpenViking with
