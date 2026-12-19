@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.3
+
+- Align the manifest with the current open-bot plugin framework: the `license`
+  field was dropped from the schema and made publish validation reject the
+  manifest. It is removed here; licensing stays documented by the repo LICENSE
+  file (MIT). Bump to republish a validating manifest.
+- Repo hygiene: remove a stray empty `{gate,tools,setup}` directory left by an
+  early scaffold. No runtime behavior change.
+
 ## 1.1.2
 
 - Fix #3: both Ghidra entry points refuse existing locks regardless of age,
